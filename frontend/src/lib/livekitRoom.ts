@@ -13,6 +13,7 @@ import { LIVEKIT_URL } from '../config/constants';
 import { useRoomStore } from '../stores/roomStore';
 import type { ConsumerInfo } from '../types/room';
 import { isNativeShell } from './native';
+import { startDiagnostics, stopDiagnostics, recordDiagEvent } from './diagnostics';
 
 // Phones can't sustain a 1080p uplink and mobile Chrome's H.264 simulcast is unreliable
 // (often only the lowest layer is actually sent → blocky). So phones publish a single
@@ -279,8 +280,9 @@ export async function connectToRoom(token: string, iceServers?: RTCIceServer[]):
       }
     }
   });
-  r.on(RoomEvent.Reconnecting, () => useRoomStore.getState().setReconnecting(true));
-  r.on(RoomEvent.Reconnected, () => useRoomStore.getState().setReconnecting(false));
+  r.on(RoomEvent.Reconnecting, () => { recordDiagEvent('reconnecting'); useRoomStore.getState().setReconnecting(true); });
+  r.on(RoomEvent.Reconnected, () => { recordDiagEvent('reconnected'); useRoomStore.getState().setReconnecting(false); });
+  r.on(RoomEvent.Disconnected, () => recordDiagEvent('disconnected'));
 
   // Direct UDP is fastest, but corporate/mobile networks often block it. The backend returns
   // short-lived coturn credentials so LiveKit can fall back instead of failing the PeerConnection.
@@ -288,6 +290,7 @@ export async function connectToRoom(token: string, iceServers?: RTCIceServer[]):
     rtcConfig: iceServers?.length ? { iceServers, iceTransportPolicy: 'all' } : undefined,
   });
   room = r;
+  startDiagnostics(r);
 
   // Browsers block audio autoplay until a user gesture. LiveKit routes subscribed audio through
   // its own elements/Web Audio, so a plain <audio>.play() isn't enough — `room.startAudio()` must
@@ -355,6 +358,7 @@ export async function setLocalFacing(facing: ConsumerInfo['facing']): Promise<vo
 }
 
 export async function disconnectRoom(): Promise<void> {
+  stopDiagnostics('disconnectRoom');
   for (const g of micGraphBySid.values()) teardownMicGraph(g);
   micGraphBySid.clear();
   liveTracks.clear();
