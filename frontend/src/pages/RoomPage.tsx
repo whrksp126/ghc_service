@@ -479,6 +479,9 @@ export function RoomPage() {
       setConnecting(false);
       setPhase('inRoom');
     } catch (err: any) {
+      // room:join already registered presence even though LiveKit failed — leave it
+      // explicitly, or the device stays as a ghost tile until the tab closes.
+      emitWithAck('room:leave', {}).catch(() => {});
       showToast(err.message || '방 참여에 실패했습니다', 'error');
       setConnecting(false);
       navigate('/');
@@ -490,6 +493,11 @@ export function RoomPage() {
     return () => {
       // Don't stop always-on camera tracks - they belong to the app
       sessionActiveRef.current = false;
+      // Leave presence explicitly: useSocket.disconnect() only drops listeners (the
+      // global socket stays alive), so without this the device lingers in the roster
+      // as a trackless ghost tile until the tab closes. Fire-and-forget — the server
+      // treats a leave for a device that never joined as a no-op.
+      try { getSocket().emit('room:leave', {}); } catch { /* socket gone — nothing to clean */ }
       disconnectRoom();
       disconnect();
       clearRoom();

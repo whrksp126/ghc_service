@@ -362,6 +362,21 @@ export function setupSocketHandlers(io: Server) {
           }
         }
 
+        // Switching rooms: drop presence from the previous room first. socket.join()
+        // alone leaves the old room's entry behind (currentRoomId was overwritten),
+        // so a device that visited two rooms showed up as a ghost participant in both.
+        if (currentRoomId && currentRoomId !== roomSlug) {
+          const prevRoomId = currentRoomId;
+          const prevKey = leaveKey(prevRoomId, user.userId, deviceId);
+          const prevPending = pendingLeaves.get(prevKey);
+          if (prevPending) {
+            clearTimeout(prevPending.timer);
+            pendingLeaves.delete(prevKey);
+          }
+          performParticipantLeave(prevRoomId, user.userId, deviceId);
+          socket.leave(prevRoomId);
+        }
+
         currentRoomId = roomSlug;
         socket.join(roomSlug);
 
