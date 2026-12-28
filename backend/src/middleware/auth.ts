@@ -22,7 +22,21 @@ export function signToken(payload: JwtPayload): string {
 }
 
 export function verifyToken(token: string): JwtPayload {
-  return jwt.verify(token, JWT_SECRET) as JwtPayload;
+  const payload = jwt.verify(token, JWT_SECRET) as JwtPayload & { kind?: string };
+  // Purpose-bound tokens (live upload) are signed with the same secret but are not logins.
+  if (payload.kind) throw new Error('Not a login token');
+  return payload;
+}
+
+export function signLiveUploadToken(slug: string): string {
+  return jwt.sign({ kind: 'live-upload', slug }, JWT_SECRET, { expiresIn: '12h' });
+}
+
+/** Throws unless the token is a live-upload token; returns the room it may upload to. */
+export function verifyLiveUploadToken(token: string): string {
+  const payload = jwt.verify(token, JWT_SECRET) as { kind?: string; slug?: string };
+  if (payload.kind !== 'live-upload' || !payload.slug) throw new Error('Not a live upload token');
+  return payload.slug;
 }
 
 export function authMiddleware(req: Request, res: Response, next: NextFunction) {

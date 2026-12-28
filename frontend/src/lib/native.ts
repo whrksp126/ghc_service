@@ -6,27 +6,20 @@ export type LiveSource =
   // keeps broadcasting across desktop switches / fullscreen — the OBS browser-source model.
   | { type: 'browser'; url: string; name?: string };
 
-/** Room a WebRTC live is published into. */
-export interface LiveRoom { slug: string; name: string }
-
-/** Either `room` (WebRTC, when the shell has `onPublish`) or `rtmpUrl` + `streamKey` (RTMP ingress). */
-export interface LiveDestination {
-  room?: LiveRoom;
-  rtmpUrl?: string;
-  streamKey?: string;
+/** Upload target of a buffered (segmented) live. */
+export interface LiveSegmentTarget {
+  apiBase: string;
+  slug: string;
+  uploadToken: string;
+  /** Tile label until a page title replaces it. */
+  title?: string;
 }
 
-/** One capture run to publish. URLs are loopback raw streams: NV12 video and interleaved f32le audio. */
-export interface LivePublishJob {
-  room: LiveRoom;
-  videoUrl: string;
-  audioUrl?: string;
-  width: number;
-  height: number;
-  /** Rows to skip at the top (the live browser's own toolbar). */
-  cropTop: number;
-  sampleRate: number;
-  channels: number;
+/** Either `segment` (when the shell has `segmentLive`) or `rtmpUrl` + `streamKey` (RTMP ingress). */
+export interface LiveDestination {
+  segment?: LiveSegmentTarget;
+  rtmpUrl?: string;
+  streamKey?: string;
 }
 
 export interface LiveStartOptions extends LiveDestination {
@@ -61,8 +54,8 @@ export interface GhcNativeLive {
    */
   openBrowser(opts: LiveDestination): Promise<{ ok: boolean; error?: string }>;
   closeBrowser(): Promise<void>;
-  /** Present when the web UI has to publish the live itself, over WebRTC (see lib/livePublisher.ts). */
-  onPublish?(start: (job: LivePublishJob) => void, stop: () => void): void;
+  /** The shell records the live in segments and uploads them (the server buffers and replays). */
+  segmentLive?: boolean;
   /** Subscribe to the browser helper's current page <title> (for labelling the live tile). */
   onBrowserTitle?(cb: (title: string) => void): () => void;
   /**

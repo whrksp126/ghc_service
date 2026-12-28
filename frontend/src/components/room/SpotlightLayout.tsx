@@ -2,6 +2,7 @@ import { AnimatePresence } from 'framer-motion';
 import type { ReactNode } from 'react';
 import type { RemoteTrack } from 'livekit-client';
 import { FeedCard } from './FeedCard';
+import type { LiveSourceRef } from './LivePlayer';
 import { useFloatingWindowStore } from '../../stores/floatingWindowStore';
 
 interface FeedItem {
@@ -10,6 +11,7 @@ interface FeedItem {
   lkTrack?: RemoteTrack;
   audioTrack?: MediaStreamTrack;
   audioKey?: string;
+  live?: LiveSourceRef;
   label: string;
   isMuted?: boolean;
   isLocal?: boolean;
@@ -42,6 +44,7 @@ export function SpotlightLayout({ feeds, spotlightId, onFeedClick, onExit, onPip
       <div className="flex-1 min-h-0">
         <FeedCard
           track={spotlight.track}
+          live={spotlight.live}
           lkTrack={spotlight.lkTrack}
           audioTrack={spotlight.audioTrack}
           audioKey={spotlight.audioKey}
@@ -70,6 +73,7 @@ export function SpotlightLayout({ feeds, spotlightId, onFeedClick, onExit, onPip
               <FeedCard
                 key={feed.id}
                 track={feed.track}
+                live={feed.live}
                 lkTrack={feed.lkTrack}
                 audioTrack={feed.audioTrack}
                 audioKey={feed.audioKey}

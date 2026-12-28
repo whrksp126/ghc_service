@@ -15,6 +15,7 @@ import { PackSelect } from './PackSelect';
 import { ShisenArena } from './ShisenArena';
 import { TetrisArena } from './TetrisArena';
 import { ProfileVideo, type GameFeed } from './ProfileVideo';
+import { LiveSink, type LiveSourceRef } from '../room/LivePlayer';
 import { MAX_PLAYERS, type GameId, type GameSnapshot } from '../../games/types';
 
 /** 팩 이름 — 헤더/안내 카드가 같은 규칙을 쓰도록 한 곳에서만 정의한다. */
@@ -114,7 +115,7 @@ function trackFor(s: GameSnapshot | null): BgmTrack | null {
 }
 
 /** 게임 패널 컨테이너 — phase/역할별 분기 + 닫기. */
-export function GamePanel({ feeds = [] }: { feeds?: GameFeed[] }) {
+export function GamePanel({ feeds = [] }: { feeds?: (GameFeed & { live?: LiveSourceRef; audioKey?: string })[] }) {
   const snapshot = useGameStore((s) => s.snapshot);
   const closePanel = useGameStore((s) => s.closePanel);
 
@@ -205,6 +206,7 @@ export function GamePanel({ feeds = [] }: { feeds?: GameFeed[] }) {
         {hiddenSinks.map((f) => (
           <ProfileVideo key={f.id} feed={f} color="#000000" label="" className="h-1 w-1" />
         ))}
+        {feeds.map((f) => f.live && <LiveSink key={f.id} live={f.live} audioKey={f.audioKey ?? f.id} />)}
       </div>
 
       <div className="min-h-0 flex-1">

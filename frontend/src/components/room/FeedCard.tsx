@@ -13,6 +13,7 @@ import { showToast } from '../common/Toast';
 import { BottomSheet } from '../common/BottomSheet';
 import { useActiveTile } from '../../stores/activeTileStore';
 import { registerAudioEl, playTracked } from '../../lib/audioUnlock';
+import { useLivePlayer, LiveStatusBadge, type LiveSourceRef } from './LivePlayer';
 
 interface FeedCardProps {
   track: MediaStreamTrack | null;
@@ -22,6 +23,8 @@ interface FeedCardProps {
    *  playout clock and prevents speech from running seconds ahead of the camera. */
   audioTrack?: MediaStreamTrack;
   audioKey?: string;
+  /** Buffered browser live — this tile has no track; the live player drives its <video>. */
+  live?: LiveSourceRef;
   /** PiP duplicates render video only; the uninterrupted source tile remains the audio owner. */
   forceMuted?: boolean;
   label: string;
@@ -61,6 +64,7 @@ export const FeedCard = memo(function FeedCard({
   lkTrack,
   audioTrack,
   audioKey,
+  live,
   forceMuted = false,
   label,
   isMuted,
@@ -137,12 +141,15 @@ export const FeedCard = memo(function FeedCard({
   // PiP only changes this element's CSS visibility, so isPoppedOut is not a dependency.
   }, [track, lkTrack, audioTrack, isLocal]);
 
+  const liveView = useLivePlayer(videoRef, live, !forceMuted);
+  const silent = forceMuted || !!isLocal || (!audioTrack && !live) || audioMuted;
+
   useEffect(() => {
     if (videoRef.current) {
-      videoRef.current.muted = forceMuted || !!isLocal || !audioTrack || audioMuted;
+      videoRef.current.muted = silent;
       videoRef.current.volume = audioVolume;
     }
-  }, [forceMuted, isLocal, audioTrack, audioMuted, audioVolume]);
+  }, [silent, audioVolume]);
 
   useEffect(() => {
     // The PiP portal mounts its own FeedCard for this track. Let that visible instance own the
@@ -318,7 +325,7 @@ export const FeedCard = memo(function FeedCard({
   // Safari web → composite the feed(s) onto ONE canvas and PiP that single <video> — the long-working
   // mobile-Chrome path (canvas.captureStream PiP). Fall back to a direct single-video PiP (with an
   // on-screen reason) only if the composite is rejected.
-  const pipSupported = (hasWindowPip() || hasVideoPip()) && !!track;
+  const pipSupported = (hasWindowPip() || hasVideoPip()) && (!!track || !!live);
 
   /** Canvas-composite → OS video PiP. The path for platforms with no real PiP *window*
    *  (mobile / Safari), and the fallback when the window can't be opened. */
@@ -422,16 +429,17 @@ export const FeedCard = memo(function FeedCard({
           )}
         </div>
       )}
-      {track ? (
+      {track || live ? (
         // No CSS `filter` on the <video>: a drop-shadow forces the browser to run a filter pass on
         // EVERY decoded frame and drops the element out of the zero-copy video overlay path — it
         // was the single most expensive thing on screen (N tiles × 30fps of GPU work, fans + battery).
         // The blurred ambient canvas behind already supplies the halo, so nothing is really lost.
         <video
           ref={videoRef}
-          autoPlay
+          // The live player decides when the live plays; autoplay would run ahead of the room.
+          autoPlay={!live}
           playsInline
-          muted={forceMuted || isLocal || !audioTrack || audioMuted}
+          muted={silent}
           className={`${isPoppedOut ? 'absolute inset-0 opacity-0 pointer-events-none' : 'w-full h-full'} object-contain ${mirror ? 'scale-x-[-1]' : ''}`}
         />
       ) : !isPoppedOut ? (
@@ -441,6 +449,8 @@ export const FeedCard = memo(function FeedCard({
           </div>
         </div>
       ) : null}
+
+      {live && !isPoppedOut && <LiveStatusBadge view={liveView} />}
 
       {/* Speaking ring — drawn INSET on top of the video so it's never clipped by any
           scroll/grid container's overflow (the old outer box-shadow was getting cut off).

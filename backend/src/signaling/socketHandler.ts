@@ -6,6 +6,7 @@ import { Device, Room, RoomMember } from '../models';
 import { gameManager } from '../games/gameManager';
 import { initGameBroadcast, registerGameHandlers } from '../games/gameSocket';
 import { sanitizeMediaDiag } from '../lib/mediaDiag';
+import { initLiveStream, playoutOf, resync as resyncLive, endLive } from '../services/liveStream';
 
 // Media (tracks/transports) now lives entirely in LiveKit. This handler keeps the
 // app-level concerns: device presence, cross-device remote control, P2P preview
@@ -71,6 +72,7 @@ function performParticipantLeave(roomId: string, userId: string, deviceId: strin
 export async function forceCloseRoom(roomSlug: string) {
   if (ioRef) ioRef.to(roomSlug).emit('room:closed', { roomSlug });
   gameManager.destroy(roomSlug);
+  endLive(roomSlug);
   await deleteLivekitRoom(roomSlug);
   roomParticipants.delete(roomSlug);
   if (ioRef) ioRef.in(roomSlug).socketsLeave(roomSlug);
@@ -79,6 +81,7 @@ export async function forceCloseRoom(roomSlug: string) {
 export function setupSocketHandlers(io: Server) {
   ioRef = io;
   initGameBroadcast(io);
+  initLiveStream((slug, playout) => io.to(slug).emit('live:playout', playout));
 
   io.use(async (socket, next) => {
     try {
@@ -380,6 +383,7 @@ export function setupSocketHandlers(io: Server) {
 
         currentRoomId = roomSlug;
         socket.join(roomSlug);
+        socket.emit('live:playout', playoutOf(roomSlug));
 
         const participants = getRoomParticipants(roomSlug);
         const participantKey = `${user.userId}:${deviceId}`;
@@ -488,7 +492,8 @@ export function setupSocketHandlers(io: Server) {
           where: { slug: currentRoomId, owner_id: user.userId },
         });
         if (!room) return callback?.({ error: '방장만 사용할 수 있습니다' });
-        io.to(currentRoomId).emit('live:resync');
+        resyncLive(currentRoomId);
+        io.to(currentRoomId).emit('live:resync'); // OBS ingress (WebRTC) viewers
         callback?.({ success: true });
       } catch (err: any) {
         callback?.({ error: err.message });

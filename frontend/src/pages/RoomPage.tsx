@@ -16,6 +16,7 @@ import { expandWithZoom, activeLensKey } from '../lib/cameraLenses';
 import { emitWithAck, getSocket } from '../lib/socket';
 import { api } from '../lib/api';
 import { liveDestination } from '../lib/liveDestination';
+import { useLivePlayout, watchLivePlayout, resetLivePlayout } from '../lib/livePlayout';
 import { useAlwaysOnCamera, buildCameraListPayload } from '../services/alwaysOnCamera';
 import { attachVoice, detachVoice, useVoiceStore } from '../services/voiceActivity';
 import { useAudioSettings, micConstraints } from '../stores/audioSettings';
@@ -398,6 +399,7 @@ export function RoomPage() {
     try {
       initSounds();
       const socket = connect();
+      watchLivePlayout(socket);
 
       // Owner ended the room (or it was deleted) → leave gracefully.
       socket.off('room:closed');
@@ -500,6 +502,7 @@ export function RoomPage() {
       try { getSocket().emit('room:leave', {}); } catch { /* socket gone — nothing to clean */ }
       disconnectRoom();
       disconnect();
+      resetLivePlayout();
       clearRoom();
       resetDevice();
       joinedRef.current = false;
@@ -849,8 +852,22 @@ export function RoomPage() {
     return items;
   }, [consumers, participantLookup, nickname, userId, localScreenTrack]);
 
-  // Everyone (camera roster + screen shares) — one unified set for grid and spotlight.
-  const allFeeds = useMemo(() => [...cameraFeeds, ...screenFeeds], [cameraFeeds, screenFeeds]);
+  // The buffered browser live. Field selectors: the position heartbeat must not re-render the room.
+  const liveId = useLivePlayout((s) => s.playout?.liveId);
+  const liveTitle = useLivePlayout((s) => s.playout?.title);
+  const liveUrl = useLivePlayout((s) => s.playout?.masterUrl);
+  const liveFeeds = useMemo(() => {
+    if (!slug || !liveId || !liveUrl) return [];
+    const key = `live:${slug}`;
+    return [{
+      id: key, userId: 'live', track: null, live: { liveId, url: liveUrl }, audioKey: key,
+      label: liveTitle || '브라우저 라이브', isMuted: false, isLocal: false, isScreen: false,
+      controls: <AudioMuteButton mutekey={key} />,
+    }];
+  }, [slug, liveId, liveUrl, liveTitle]);
+
+  // Everyone (camera roster + live + screen shares) — one unified set for grid and spotlight.
+  const allFeeds = useMemo(() => [...cameraFeeds, ...liveFeeds, ...screenFeeds], [cameraFeeds, liveFeeds, screenFeeds]);
 
   // Audio belonging to an active camera is played by that camera's <video> element so the browser
   // can lip-sync both RTP tracks. Keep a hidden sink only for audio-only participants.

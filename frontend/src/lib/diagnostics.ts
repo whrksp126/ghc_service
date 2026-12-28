@@ -1,5 +1,6 @@
 import type { Room } from 'livekit-client';
 import { getSocket } from './socket';
+import { liveProbe, type LiveStats } from './livePlayout';
 
 // Diagnostic-only media stats sampler: reads getStats() on a timer, never touches the connection.
 // Every sample says WHICH side is degrading (my uplink / my downlink / my CPU / the remote sender),
@@ -15,7 +16,7 @@ const MAX_SAMPLES = 720; // 1 hour
 
 export type DiagVerdict = 'ok' | 'uplink' | 'downlink' | 'cpu' | 'remote-sender';
 
-export interface DiagSample {
+export interface DiagSample extends Partial<LiveStats> {
   t: string;
   verdict: DiagVerdict;
   /** Candidate types of the selected path, e.g. "relay/udp>host". */
@@ -141,6 +142,7 @@ async function takeSample(): Promise<void> {
     cur.audioConcealPct = pct(now.concealed - p.concealed, now.audioSamples - p.audioSamples);
     cur.net = (navigator as any).connection?.type ?? (navigator as any).connection?.effectiveType;
     cur.hidden = document.hidden;
+    Object.assign(cur, liveProbe.read?.());
 
     const sample: DiagSample = { t: new Date().toISOString(), verdict: judge(cur), ...cur };
     if (pendingEvents.length) sample.events = [...pendingEvents];

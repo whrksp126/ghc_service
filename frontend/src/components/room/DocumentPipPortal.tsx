@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { RemoteTrack } from 'livekit-client';
 import { FeedCard } from './FeedCard';
+import type { LiveSourceRef } from './LivePlayer';
 import { useFloatingWindowStore } from '../../stores/floatingWindowStore';
 import { isNativeShell } from '../../lib/native';
 
@@ -32,6 +33,7 @@ export interface PipFeed {
   id: string;
   track: MediaStreamTrack | null;
   lkTrack?: RemoteTrack;
+  live?: LiveSourceRef;
   label: string;
   isMuted?: boolean;
   isLocal?: boolean;
@@ -114,6 +116,7 @@ export function DocumentPipPortal({ feeds }: DocumentPipPortalProps) {
         <div key={feed.id} className="group/tile relative min-h-0 min-w-0">
           <FeedCard
             track={feed.track}
+            live={feed.live}
             lkTrack={feed.lkTrack}
             forceMuted
             label={feed.label}

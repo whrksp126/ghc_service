@@ -83,7 +83,7 @@ ghc-capture → FIFO → ffmpeg(3화질) → 디스크 조각 → SegmentUploade
 - 시작은 `high`.
 - 대기열이 3개 이상이면 한 단계, 6개 이상이면 바로 `low`로 내린다. 한 단계 내린 뒤에는 조각 2개를 보낼 때까지 다시 내리지 않는다.
 - 대기열이 1개 이하인 상태로 연속 10개를 보냈고, 최근 5개의 실측 속도 평균이 윗 단계 비트레이트의 1.2배 이상이면 한 단계 올린다. 올린 뒤 5개 안에 다시 내려가면 다음 상향까지 필요한 연속 개수를 2배로 늘린다(최대 60). 상향에 성공하면 10으로 되돌린다.
-- 전송 속도는 대기열이 1개 이하일 때 `현재 화질 비트레이트 × 1.6`으로 제한해서(16KB씩 나눠 쓰기) 같은 회선을 쓰는 통화 음성을 밀어내지 않는다. 2개 이상이면 제한하지 않는다.
+- 전송 속도는 대기열이 1개 이하일 때 `max(현재 화질 비트레이트 × 1.6, 윗 단계 비트레이트 × 1.5)`로 제한해서 (상향 조건을 측정할 수 있어야 한다)(16KB씩 나눠 쓰기) 같은 회선을 쓰는 통화 음성을 밀어내지 않는다. 2개 이상이면 제한하지 않는다.
 
 로그: 화질이 바뀔 때와 30초마다 `[live-seg] seq= variant= queue= mbps= retries=` 한 줄.
 
@@ -134,7 +134,7 @@ interface Live {
 - `POST /rooms/:slug/live-session` (로그인, 방장만): `{ uploadToken }`. JWT에 `{ kind: 'live-upload', slug }`, 12시간. 동시 라이브 한도 검사 포함. 일반 로그인 토큰과 서로 바꿔 쓸 수 없게 `kind`를 양쪽에서 검사한다.
 - `PUT /live/:slug/:liveId/:seq/:variant`: 토큰의 slug와 일치해야 한다. `liveId`는 uuid, `variant`는 enum, `seq`는 정수, `dur`는 1~10000으로 검증한다. 경로에 넣기 전에 반드시 검증한다. 본문은 최대 4MB를 임시 파일로 받아 이름을 바꾼다. 길이가 `Content-Length`와 다르면 버린다. 이미 받은 `seq`면 200. 처음 보는 `liveId`면 그 방의 이전 라이브를 끝내고 새로 만든다(API 재시작 후 복구도 이 경로). `low`를 본 화질보다 먼저 올리는 경우에는 파일만 저장하고 `hasLow`로 표시하며, 재생목록에는 **본 화질이 도착했을 때** 넣는다. 응답 `{ needLow }`.
 - `POST /live/:slug/:liveId/end`
-- `GET /live/:slug/:liveId/master.m3u8`: `main.m3u8`(BANDWIDTH 4400000)과 `low.m3u8`(BANDWIDTH 1400000, RESOLUTION 1280x720).
+- `GET /live/:slug/:liveId/master.m3u8`: `main.m3u8`(BANDWIDTH 4400000, RESOLUTION 1920x1080 — 없으면 hls.js가 최저 화질로 정렬한다)과 `low.m3u8`(BANDWIDTH 1400000, RESOLUTION 1280x720).
 - `GET /live/:slug/:liveId/{main,low}.m3u8`: `EXT-X-VERSION:6`, `TARGETDURATION` 3, `MEDIA-SEQUENCE`, `DISCONTINUITY-SEQUENCE`(잘려 나간 불연속 수를 센다), `INDEPENDENT-SEGMENTS`. `PROGRAM-DATE-TIME`은 `1970-01-01T00:00:00Z + startMs`로 적는다. **화질이 앞 조각과 다르거나 `disc`면** `EXT-X-DISCONTINUITY`를 넣는다. `low` 목록은 `low`가 없는 조각에 본 화질을 쓴다. 한 번 실린 내용은 바뀌면 안 된다. `low.m3u8` 요청이 오면 `needLowUntil = now + 30000`.
 - `GET /live/:slug/:liveId/:seq/:variant.ts`: `Cache-Control: public, max-age=300, immutable`. 재생목록은 `no-store`.
 - GET은 추측할 수 없는 `liveId`가 권한 역할을 한다. 로그에 전체 `liveId`를 남기지 않는다.

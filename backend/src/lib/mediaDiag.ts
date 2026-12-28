@@ -2,6 +2,7 @@
 // Values come from clients, so only known fields pass, with bounded sizes and no control characters.
 const NUMBERS = [
   'rttMs', 'upKbps', 'downKbps', 'upAvailKbps', 'upLossPct', 'downLossPct', 'freezeMs', 'audioConcealPct',
+  'liveOffsetMs', 'liveBufferS', 'liveWaiting', 'liveHeight',
 ] as const;
 const STRINGS = ['verdict', 'path', 'net', 'limit'] as const;
 const MAX_EVENTS = 20;

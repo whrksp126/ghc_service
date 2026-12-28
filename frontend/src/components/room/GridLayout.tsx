@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, useEffect, type ReactNode } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import type { RemoteTrack } from 'livekit-client';
 import { FeedCard } from './FeedCard';
+import type { LiveSourceRef } from './LivePlayer';
 import { useFloatingWindowStore } from '../../stores/floatingWindowStore';
 
 interface FeedItem {
@@ -10,6 +11,7 @@ interface FeedItem {
   lkTrack?: RemoteTrack;
   audioTrack?: MediaStreamTrack;
   audioKey?: string;
+  live?: LiveSourceRef;
   label: string;
   isMuted?: boolean;
   isLocal?: boolean;
@@ -86,6 +88,7 @@ export function GridLayout({ feeds, onFeedClick, onPip }: GridLayoutProps) {
           <FeedCard
             key={feed.id}
             track={feed.track}
+            live={feed.live}
             lkTrack={feed.lkTrack}
             audioTrack={feed.audioTrack}
             audioKey={feed.audioKey}

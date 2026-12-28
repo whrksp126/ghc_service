@@ -10,7 +10,8 @@ import { authMiddleware } from '../middleware/auth';
 import { requireSecret } from '../lib/requireSecret';
 import { forceCloseRoom } from '../signaling/socketHandler';
 import { generateTurnCredentials } from '../config/turn';
-import { createRoomIngress, listRoomIngress, deleteRoomIngress, countOtherLives, createLiveToken } from '../services/livekitService';
+import { createRoomIngress, listRoomIngress, deleteRoomIngress, createLiveToken } from '../services/livekitService';
+import { isLiveLimitReached, LIVE_LIMIT_MESSAGE } from '../services/liveLimit';
 
 const JWT_SECRET = requireSecret('JWT_SECRET', 'ghc_dev_secret');
 
@@ -251,12 +252,6 @@ router.patch('/rooms/:slug', authMiddleware, async (req, res) => {
 });
 
 // --- OBS live broadcast (RTMP ingress) — owner only -----------------------------------
-const LIVE_LIMIT_MESSAGE = '동시 라이브 송출 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.';
-
-async function isLiveLimitReached(slug: string): Promise<boolean> {
-  return (await countOtherLives(slug)) >= Number(process.env.MAX_CONCURRENT_LIVES || 8);
-}
-
 // Token for the owner's desktop app to publish the room's live over WebRTC.
 router.post('/rooms/:slug/live-token', authMiddleware, async (req, res) => {
   const room = await Room.findOne({
