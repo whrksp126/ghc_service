@@ -16,6 +16,7 @@ import { registerAudioEl, playTracked } from '../../lib/audioUnlock';
 import Hls from 'hls.js';
 import { recordDiagEvent } from '../../lib/diagnostics';
 import { isHlsReady } from '../../lib/hlsReady';
+import { grabFrame } from '../../lib/grabFrame';
 import { setBufferedLiveWebrtcSubscribed } from '../../lib/livekitRoom';
 
 interface FeedCardProps {
@@ -156,6 +157,8 @@ export const FeedCard = memo(function FeedCard({
         if (alive && ready) { hlsFailures.current += 1; setHlsReady(false); }
       };
       const onPlaying = () => {
+        if (!el.videoWidth) return; // left over from the WebRTC stream this element just showed
+        el.removeAttribute('poster');
         if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
         // Release the duplicate WebRTC live only after the buffered player proves it is rendering.
         void setBufferedLiveWebrtcSubscribed(false);
@@ -185,6 +188,10 @@ export const FeedCard = memo(function FeedCard({
           enableWorker: true,
           // Don't download 1080p for a tile that can't show it (half the traffic on a hotspot).
           capLevelToPlayerSize: true,
+          // Start at the quality the link can carry. Starting low "to measure" forces an early switch,
+          // which stalls for a few seconds. (`downlink` is Mbps, Chromium only; else assume 720p.)
+          testBandwidth: false,
+          abrEwmaDefaultEstimate: ((navigator as any).connection?.downlink ?? 3) * 1_000_000,
         });
         hls.loadSource(hlsUrl);
         hls.attachMedia(el);
@@ -203,6 +210,7 @@ export const FeedCard = memo(function FeedCard({
         el.removeEventListener('playing', onPlaying);
         el.removeEventListener('waiting', onWaiting);
         hls?.destroy();
+        el.removeAttribute('poster');
         el.removeAttribute('src');
         el.load();
       };
@@ -222,13 +230,21 @@ export const FeedCard = memo(function FeedCard({
     const unregister = audioTrack ? registerAudioEl(() => el.play()) : () => {};
     return () => {
       unregister();
+      // Moving to the buffered player: hold the last WebRTC frame until it plays, instead of black.
+      const lastFrame = hlsUrl ? grabFrame(el) : null;
+      if (lastFrame) el.poster = lastFrame;
       if (audioTrack && stream?.getTracks().includes(audioTrack)) stream.removeTrack(audioTrack);
       if (lkTrack && !isLocal) lkTrack.detach(el);
       else el.srcObject = null;
     };
   // PiP only changes this element's CSS visibility. Do NOT depend on isPoppedOut: tearing down
   // and recreating HLS loses the browser's granted audio playback and makes the live go silent.
-  }, [track, lkTrack, audioTrack, hlsUrl, useBufferedLive, isLocal]);
+  // While buffered, the WebRTC tracks are irrelevant: starting the player releases them, and depending
+  // on them here rebuilt the player right after it started (a second full load for the viewer).
+  }, [
+    useBufferedLive ? null : track, useBufferedLive ? null : lkTrack, useBufferedLive ? null : audioTrack,
+    hlsUrl, useBufferedLive, isLocal,
+  ]);
 
   useEffect(() => {
     if (videoRef.current) {
