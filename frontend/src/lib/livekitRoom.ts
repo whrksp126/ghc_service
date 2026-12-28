@@ -358,7 +358,7 @@ export async function setLocalFacing(facing: ConsumerInfo['facing']): Promise<vo
 }
 
 export async function disconnectRoom(): Promise<void> {
-  stopDiagnostics('disconnectRoom');
+  stopDiagnostics();
   for (const g of micGraphBySid.values()) teardownMicGraph(g);
   micGraphBySid.clear();
   liveTracks.clear();

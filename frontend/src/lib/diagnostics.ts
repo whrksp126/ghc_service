@@ -1,98 +1,168 @@
 import type { Room } from 'livekit-client';
+import { getSocket } from './socket';
 
-// Diagnostic-only ICE/media stats sampler. Does not affect connection behaviour:
-// it only reads getStats() on a timer and keeps a ring buffer for later inspection.
-// Access from DevTools: window.__ghcDiag.samples / .summary() / .download()
+// Diagnostic-only media stats sampler: reads getStats() on a timer, never touches the connection.
+// Every sample says WHICH side is degrading (my uplink / my downlink / my CPU / the remote sender),
+// and is reported to the backend, which logs it as one `[media-diag]` line. Nobody has to open
+// DevTools at the moment it breaks. No IP addresses are collected, only candidate types.
+// Local inspection: window.__ghcDiag.samples / .summary() / .download()
+
+const SAMPLE_MS = 5000;
+const BAD_REPORT_MS = 15_000; // while degraded
+const OK_REPORT_MS = 60_000; // healthy baseline
+const MAX_SAMPLES = 720; // 1 hour
+
+export type DiagVerdict = 'ok' | 'uplink' | 'downlink' | 'cpu' | 'remote-sender';
 
 export interface DiagSample {
   t: string;
-  event?: string;
-  pair?: string;
-  localType?: string;
-  remoteType?: string;
-  bytesSent?: number;
-  bytesReceived?: number;
-  packetsLost?: number;
-  jitter?: number;
-  rtt?: number;
-  framesDropped?: number;
+  verdict: DiagVerdict;
+  /** Candidate types of the selected path, e.g. "relay/udp>host". */
+  path?: string;
+  net?: string;
+  rttMs?: number;
+  upKbps?: number;
+  downKbps?: number;
+  upAvailKbps?: number;
+  upLossPct?: number;
+  downLossPct?: number;
+  freezeMs?: number;
+  audioConcealPct?: number;
+  limit?: string;
+  hidden?: boolean;
+  events?: string[];
 }
 
-const MAX_SAMPLES = 600; // 2s interval → 20 minutes
+interface Totals {
+  at: number;
+  sent: number;
+  received: number;
+  packetsIn: number;
+  lostIn: number;
+  freeze: number;
+  concealed: number;
+  audioSamples: number;
+}
+
 const samples: DiagSample[] = [];
 let timer: ReturnType<typeof setInterval> | null = null;
+let activeRoom: Room | null = null;
+let prev: Totals | null = null;
+let pendingEvents: string[] = [];
+let lastReportAt = 0;
 
-function push(sample: DiagSample): void {
-  samples.push(sample);
-  if (samples.length > MAX_SAMPLES) samples.splice(0, samples.length - MAX_SAMPLES);
+function pct(part: number, whole: number): number {
+  return whole > 0 ? Math.round((Math.max(0, part) / whole) * 1000) / 10 : 0;
 }
 
-// PCTransport instances captured via engine.transportsCreated (the only public
-// getStats() surface in this SDK version). Diagnostics-only, never used for media.
-let transports: Array<{ getStats: () => Promise<RTCStatsReport> }> = [];
+function judge(s: Omit<DiagSample, 'verdict' | 't'>): DiagVerdict {
+  if ((s.upLossPct ?? 0) >= 3 || s.limit === 'bandwidth') return 'uplink';
+  if ((s.downLossPct ?? 0) >= 3) return 'downlink';
+  if (s.limit === 'cpu') return 'cpu';
+  // Playback broke although nothing was lost between the SFU and me → it broke before the SFU.
+  // A hidden tab stops rendering, which looks like a freeze, so ignore that case.
+  if (!s.hidden && ((s.freezeMs ?? 0) >= 500 || (s.audioConcealPct ?? 0) >= 10)) return 'remote-sender';
+  return 'ok';
+}
 
-async function sample(): Promise<void> {
+function report(sample: DiagSample): void {
+  const wait = sample.verdict !== 'ok' || sample.events ? BAD_REPORT_MS : OK_REPORT_MS;
+  if (Date.now() - lastReportAt < wait) return;
+  const socket = getSocket();
+  if (!socket.connected) return; // still kept in the local ring buffer
+  lastReportAt = Date.now();
+  socket.emit('diag:media', { ...sample, events: pendingEvents });
+  pendingEvents = [];
+}
+
+async function takeSample(): Promise<void> {
   try {
-    const reports = await Promise.allSettled(transports.map((t) => t.getStats()));
-    const report = new Map<string, any>();
-    for (const r of reports) {
-      if (r.status !== 'fulfilled') continue;
-      for (const entry of r.value.values()) report.set(entry.id, entry);
+    // The engine replaces pcManager on a full reconnect, so look it up every time. (The
+    // transportsCreated event fires DURING connect(); subscribing afterwards never sees it.)
+    const pcm = (activeRoom?.engine as any)?.pcManager;
+    const transports = [pcm?.publisher, pcm?.subscriber].filter(Boolean);
+    const reports: RTCStatsReport[] = await Promise.all(transports.map((t: any) => t.getStats()));
+    if (reports.length === 0) return;
+
+    const now: Totals = {
+      at: Date.now(), sent: 0, received: 0, packetsIn: 0, lostIn: 0, freeze: 0, concealed: 0, audioSamples: 0,
+    };
+    const cur: Omit<DiagSample, 'verdict' | 't'> = {};
+    for (const stats of reports) {
+      const all: any[] = [];
+      stats.forEach((e) => all.push(e));
+      const transport = all.find((e) => e.type === 'transport' && e.selectedCandidatePairId);
+      const pair = transport
+        ? all.find((e) => e.id === transport.selectedCandidatePairId)
+        : all.find((e) => e.type === 'candidate-pair' && e.nominated && e.state === 'succeeded');
+      if (pair) {
+        const local = all.find((e) => e.id === pair.localCandidateId);
+        const remote = all.find((e) => e.id === pair.remoteCandidateId);
+        cur.path = `${local?.candidateType}/${local?.relayProtocol ?? local?.protocol}>${remote?.candidateType}`;
+        now.sent += pair.bytesSent ?? 0;
+        now.received += pair.bytesReceived ?? 0;
+        if (pair.currentRoundTripTime != null) {
+          cur.rttMs = Math.max(cur.rttMs ?? 0, Math.round(pair.currentRoundTripTime * 1000));
+        }
+        if (pair.availableOutgoingBitrate) cur.upAvailKbps = Math.round(pair.availableOutgoingBitrate / 1000);
+      }
+      for (const e of all) {
+        if (e.type === 'inbound-rtp') {
+          now.packetsIn += e.packetsReceived ?? 0;
+          now.lostIn += e.packetsLost ?? 0;
+          now.freeze += e.totalFreezesDuration ?? 0;
+          now.concealed += (e.concealedSamples ?? 0) - (e.silentConcealedSamples ?? 0);
+          now.audioSamples += e.totalSamplesReceived ?? 0;
+        } else if (e.type === 'remote-inbound-rtp') {
+          cur.upLossPct = Math.max(cur.upLossPct ?? 0, Math.round((e.fractionLost ?? 0) * 1000) / 10);
+        } else if (e.type === 'outbound-rtp' && e.kind === 'video' && e.active !== false) {
+          const why = e.qualityLimitationReason;
+          if (why === 'bandwidth' || (why === 'cpu' && cur.limit !== 'bandwidth')) cur.limit = why;
+        }
+      }
     }
-    if (report.size === 0) return;
-    const byId = report;
 
-    const pair = [...report.values()].find(
-      (e: any) => e.type === 'candidate-pair' && e.state === 'succeeded' && e.nominated,
-    ) as any;
-    const local = pair ? byId.get(pair.localCandidateId) : undefined;
-    const remote = pair ? byId.get(pair.remoteCandidateId) : undefined;
-    const transport = [...report.values()].find((e: any) => e.type === 'transport') as any;
-    const inbound = [...report.values()].filter((e: any) => e.type === 'inbound-rtp');
-    const remoteInbound = [...report.values()].find((e: any) => e.type === 'remote-inbound-rtp') as any;
+    const p = prev;
+    prev = now;
+    // First sample, or counters restarted after a reconnect / track change: no valid delta.
+    if (!p || now.sent < p.sent || now.received < p.received || now.packetsIn < p.packetsIn) return;
+    const ms = now.at - p.at;
+    const lost = now.lostIn - p.lostIn;
+    cur.upKbps = Math.round(((now.sent - p.sent) * 8) / ms);
+    cur.downKbps = Math.round(((now.received - p.received) * 8) / ms);
+    cur.downLossPct = pct(lost, now.packetsIn - p.packetsIn + Math.max(0, lost));
+    cur.freezeMs = Math.max(0, Math.round((now.freeze - p.freeze) * 1000));
+    cur.audioConcealPct = pct(now.concealed - p.concealed, now.audioSamples - p.audioSamples);
+    cur.net = (navigator as any).connection?.type ?? (navigator as any).connection?.effectiveType;
+    cur.hidden = document.hidden;
 
-    push({
-      t: new Date().toISOString(),
-      pair: pair ? `${local?.address}:${local?.port} -> ${remote?.address}:${remote?.port}` : undefined,
-      localType: local?.candidateType,
-      remoteType: remote?.candidateType,
-      bytesSent: transport?.bytesSent,
-      bytesReceived: transport?.bytesReceived,
-      packetsLost: inbound.reduce((sum: number, e: any) => sum + (e.packetsLost ?? 0), 0),
-      jitter: inbound.find((e: any) => e.kind === 'video')?.jitter,
-      rtt: remoteInbound?.roundTripTime,
-      framesDropped: inbound.reduce((sum: number, e: any) => sum + (e.framesDropped ?? 0), 0),
-    });
+    const sample: DiagSample = { t: new Date().toISOString(), verdict: judge(cur), ...cur };
+    if (pendingEvents.length) sample.events = [...pendingEvents];
+    samples.push(sample);
+    if (samples.length > MAX_SAMPLES) samples.shift();
+    report(sample);
   } catch {
-    // Diagnostics must never break the room — swallow everything.
+    // Diagnostics must never break the room.
   }
 }
 
 export function startDiagnostics(room: Room): void {
   stopDiagnostics();
-  transports = [];
-  try {
-    (room.engine as any).on('transportsCreated', (publisher: any, subscriber?: any) => {
-      transports = [publisher, subscriber].filter(Boolean);
-    });
-  } catch {
-    // No transports captured — sampling will no-op until the event fires.
-  }
-  push({ t: new Date().toISOString(), event: 'connected' });
-  timer = setInterval(() => void sample(), 2000);
+  activeRoom = room;
+  timer = setInterval(() => void takeSample(), SAMPLE_MS);
 }
 
-export function stopDiagnostics(reason = 'stopped'): void {
-  if (timer) {
-    clearInterval(timer);
-    timer = null;
-  }
-  transports = [];
-  push({ t: new Date().toISOString(), event: reason });
+export function stopDiagnostics(): void {
+  if (timer) clearInterval(timer);
+  timer = null;
+  activeRoom = null;
+  prev = null;
 }
 
+/** Note a discrete event (reconnect, HLS stall…). It rides along with the next report. */
 export function recordDiagEvent(event: string): void {
-  push({ t: new Date().toISOString(), event });
+  pendingEvents.push(`${new Date().toISOString().slice(11, 19)} ${event}`);
+  if (pendingEvents.length > 20) pendingEvents.shift();
 }
 
 declare global {
@@ -109,22 +179,12 @@ if (typeof window !== 'undefined') {
   window.__ghcDiag = {
     samples,
     summary: () => {
-      const pairs = new Set(samples.map((s) => `${s.localType}->${s.remoteType}`).filter(Boolean));
-      const last = samples[samples.length - 1];
-      return {
-        count: samples.length,
-        first: samples[0]?.t,
-        last: last?.t,
-        pairTypesSeen: [...pairs],
-        lastPair: last?.pair,
-        lastPacketsLost: last?.packetsLost,
-        lastRtt: last?.rtt,
-        events: samples.filter((s) => s.event).map((s) => `${s.t} ${s.event}`),
-      };
+      const verdicts: Record<string, number> = {};
+      for (const s of samples) verdicts[s.verdict] = (verdicts[s.verdict] ?? 0) + 1;
+      return { count: samples.length, verdicts, last: samples[samples.length - 1] };
     },
     download: () => {
-      const blob = new Blob([JSON.stringify(samples, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(samples, null, 2)], { type: 'application/json' }));
       const a = document.createElement('a');
       a.href = url;
       a.download = `ghc-diag-${Date.now()}.json`;

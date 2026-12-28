@@ -36,26 +36,25 @@ rtc:
   packet_buffer_size_video: 2000
   packet_buffer_size_audio: 800
 
-  # ── 화질 우선 (품질 진동 억제) ───────────────────────────────────────────────
-  # 기본값의 SFU는 시청자별 대역폭 추정치가 흔들릴 때마다 simulcast 레이어를
-  # 올렸다 내렸다 한다. 그래서 "선명 → 흐림 → 다시 선명"이 몇 초 주기로 반복된다.
-  # 제품 방침은 지연·부드러움보다 화질 우선이므로 추정치에 바닥을 깔아 잔떨림으로는
-  # 레이어를 못 내리게 한다.
-  #
-  # 대가(정직하게): 시청자 회선이 정말로 좁으면 깔끔한 저화질로 내려가는 대신
-  # 패킷을 잃어 깨짐/멈춤이 생긴다. 지연이 아니라 손실이 대가다.
-  # 모바일 LTE 시청자가 깨진다는 제보가 오면 min_channel_capacity를 낮추거나 0으로.
+  # ── 회선에 맞춘 화질 (끊김 방지 우선) ─────────────────────────────────────────
+  # 예전엔 min_channel_capacity: 5000000 으로 "모든 시청자는 최소 5Mbps"라고 가정하게 했다.
+  # 레이어 진동은 줄지만, 실제 회선이 그보다 좁으면 SFU가 감당 못 할 비트레이트를 계속 밀어
+  # 영상이 멈추고 같은 회선의 음성까지 끊긴다. 2026-12-28 로그: 혼잡 169건 전부 추정치가 필요량
+  # 미달(중앙값 1.3~1.5Mbps, 최저 0.01Mbps, 필요량 최대 3.3Mbps).
+  # → 바닥 제거. 좁은 회선은 1080p→540p→180p 로 내려가고, 넓은 회선은 그대로 1080p.
   congestion_control:
     enabled: true
-    # 대역폭이 모자라도 트랙을 아예 멈추지 않는다(멈췄다 켜지는 게 제일 눈에 띈다).
+    # 대역폭이 모자라도 트랙을 아예 멈추지 않는다(최저 레이어는 유지).
     allow_pause: false
-    stream_allocator:
-      # bps. ingress 최상위 레이어(1080p/3.5Mbps)가 항상 통과하도록 5Mbps를 바닥으로.
-      min_channel_capacity: 5000000
 
-# Embedded TURN disabled for now: rely on host-candidate UDP (7882) + TCP fallback
-# (7881). The legacy coturn still serves the P2P device-preview path. Revisit if
-# clients on restrictive/symmetric-NAT networks fail to connect.
+  # 도커 브릿지 20여 개의 사설 IP까지 ICE 후보로 광고하지 않도록 실제 NIC만 쓴다.
+  # (외부에서 도달 불가능한 후보라 연결/재연결 시 점검 시간만 늘린다.)
+  interfaces:
+    includes:
+      - enp4s0
+
+# Embedded TURN disabled for now: clients use direct UDP (40100), falling back to coturn
+# over UDP or TCP 3478 (backend/src/config/turn.ts). 7881/tcp is not forwarded by the router.
 turn:
   enabled: false
 

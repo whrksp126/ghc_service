@@ -5,6 +5,7 @@ import { createJoinToken, deleteLivekitRoom } from '../services/livekitService';
 import { Device, Room, RoomMember } from '../models';
 import { gameManager } from '../games/gameManager';
 import { initGameBroadcast, registerGameHandlers } from '../games/gameSocket';
+import { sanitizeMediaDiag } from '../lib/mediaDiag';
 
 // Media (tracks/transports) now lives entirely in LiveKit. This handler keeps the
 // app-level concerns: device presence, cross-device remote control, P2P preview
@@ -492,6 +493,16 @@ export function setupSocketHandlers(io: Server) {
       } catch (err: any) {
         callback?.({ error: err.message });
       }
+    });
+
+    // Client-side media quality reports (which side is degrading). Log-only; see lib/mediaDiag.
+    let lastDiagAt = 0;
+    socket.on('diag:media', (data: unknown) => {
+      if (!currentRoomId || Date.now() - lastDiagAt < 5000) return;
+      const diag = sanitizeMediaDiag(data);
+      if (!diag) return;
+      lastDiagAt = Date.now();
+      console.log(`[media-diag] ${new Date().toISOString()} ${user.nickname}:${deviceId} ${currentRoomId} ${JSON.stringify(diag)}`);
     });
 
     socket.on('disconnect', (reason) => {

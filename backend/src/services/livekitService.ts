@@ -106,10 +106,8 @@ function toRoomIngress(info: { ingressId: string; url: string; streamKey: string
  * were: the server, not the sender. Three simulcast layers means three encodes; one 1080p encode is
  * a fraction of that and keeps the full resolution.
  *
- * Dropping the extra layers costs little here on purpose: livekit.yaml already tells the SFU not to
- * step down on bandwidth wobble (congestion_control.min_channel_capacity), so the lower layers were
- * barely being handed out anyway. The trade is that a genuinely weak viewer now gets loss instead of
- * a clean low-res feed — the same quality-first trade already made in livekit.yaml.
+ * The trade: this single layer can't step down for a viewer on a weak link. Live viewers normally
+ * watch the buffered HLS (1080p/720p ABR) instead; WebRTC is only their fallback.
  *
  * Tune with INGRESS_VIDEO_PRESET (any IngressVideoEncodingPreset name):
  *   H264_1080P_30FPS_1_LAYER_HIGH_MOTION  4.5Mbps 1080p, single — more bitrate for busy video

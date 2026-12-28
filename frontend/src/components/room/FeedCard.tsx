@@ -14,6 +14,7 @@ import { BottomSheet } from '../common/BottomSheet';
 import { useActiveTile } from '../../stores/activeTileStore';
 import { registerAudioEl, playTracked } from '../../lib/audioUnlock';
 import Hls from 'hls.js';
+import { recordDiagEvent } from '../../lib/diagnostics';
 import { setBufferedLiveWebrtcSubscribed } from '../../lib/livekitRoom';
 
 interface FeedCardProps {
@@ -130,6 +131,7 @@ export const FeedCard = memo(function FeedCard({
       let stallTimer: ReturnType<typeof setTimeout> | null = null;
       let alive = true;
       const fallback = async () => {
+        recordDiagEvent('hls-fallback');
         if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
         // Keep the last HLS frame visible until the replacement WebRTC video is actually ready.
         // Switching state first caused the long-lived black tile reported by weaker viewers.
@@ -142,6 +144,7 @@ export const FeedCard = memo(function FeedCard({
         void setBufferedLiveWebrtcSubscribed(false);
       };
       const onWaiting = () => {
+        recordDiagEvent('hls-waiting');
         if (stallTimer) clearTimeout(stallTimer);
         // A 10–12s live buffer is expected to wait briefly while refilling. Only abandon HLS after
         // a sustained 20s stall; hls.js keeps retrying fragments during this window.
