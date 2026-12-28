@@ -10,6 +10,7 @@ import { getSocket } from './socket';
 const SAMPLE_MS = 5000;
 const BAD_REPORT_MS = 15_000; // while degraded
 const OK_REPORT_MS = 60_000; // healthy baseline
+const RAMP_UP_MS = 30_000; // the encoder is always 'bandwidth'-limited while the estimate climbs
 const MAX_SAMPLES = 720; // 1 hour
 
 export type DiagVerdict = 'ok' | 'uplink' | 'downlink' | 'cpu' | 'remote-sender';
@@ -50,13 +51,15 @@ let activeRoom: Room | null = null;
 let prev: Totals | null = null;
 let pendingEvents: string[] = [];
 let lastReportAt = 0;
+let startedAt = 0;
 
 function pct(part: number, whole: number): number {
   return whole > 0 ? Math.round((Math.max(0, part) / whole) * 1000) / 10 : 0;
 }
 
 function judge(s: Omit<DiagSample, 'verdict' | 't'>): DiagVerdict {
-  if ((s.upLossPct ?? 0) >= 3 || s.limit === 'bandwidth') return 'uplink';
+  const rampingUp = Date.now() - startedAt < RAMP_UP_MS;
+  if ((s.upLossPct ?? 0) >= 3 || (s.limit === 'bandwidth' && !rampingUp)) return 'uplink';
   if ((s.downLossPct ?? 0) >= 3) return 'downlink';
   if (s.limit === 'cpu') return 'cpu';
   // Playback broke although nothing was lost between the SFU and me → it broke before the SFU.
@@ -149,6 +152,7 @@ async function takeSample(): Promise<void> {
 export function startDiagnostics(room: Room): void {
   stopDiagnostics();
   activeRoom = room;
+  startedAt = Date.now();
   timer = setInterval(() => void takeSample(), SAMPLE_MS);
 }
 
