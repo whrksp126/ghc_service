@@ -244,10 +244,10 @@ export async function connectToRoom(token: string, iceServers?: RTCIceServer[]):
       // cost of multi-second latency. Balanced adaptation sheds resolution/frames under pressure;
       // simulcast lets each receiver choose a clean sustainable layer instead of losing packets.
       degradationPreference: 'balanced',
-      // Explicit high-quality Opus (~96kbps) — without this LiveKit falls back to a low default
-      // bitrate, which is the main reason voice sounded thin/low-quality. Bandwidth is a non-issue
-      // here (only 1–2 video streams), so favour fidelity.
-      audioPreset: AudioPresets.musicHighQuality,
+      // 48kbps Opus: transparent for voice, well above LiveKit's thin-sounding default. RED sends
+      // everything twice, so the old 96kbps preset cost ~200kbps on the wire, more than a phone
+      // hotspot sometimes has left, and then voice itself broke up. 'high' = voice before video.
+      audioPreset: { ...AudioPresets.music, priority: 'high' },
       // DTX off: our noise gate already stops sending during silence; DTX on top can clip
       // the first syllable / add comfort-noise artifacts. RED stays on for loss resilience.
       dtx: false,

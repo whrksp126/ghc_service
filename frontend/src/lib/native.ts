@@ -40,6 +40,8 @@ export interface GhcNativeLive {
    */
   openBrowser(opts: { rtmpUrl: string; streamKey: string }): Promise<{ ok: boolean; error?: string }>;
   closeBrowser(): Promise<void>;
+  /** Whether this machine's call media is short of uplink, so the live can lower its own bitrate. */
+  reportUplink?(starved: boolean): void;
   /** Subscribe to the browser helper's current page <title> (for labelling the live tile). */
   onBrowserTitle?(cb: (title: string) => void): () => void;
   /**

@@ -1,5 +1,6 @@
 import type { Room } from 'livekit-client';
 import { getSocket } from './socket';
+import { nativeBridge } from './native';
 
 // Diagnostic-only media stats sampler: reads getStats() on a timer, never touches the connection.
 // Every sample says WHICH side is degrading (my uplink / my downlink / my CPU / the remote sender),
@@ -11,6 +12,8 @@ const SAMPLE_MS = 5000;
 const BAD_REPORT_MS = 15_000; // while degraded
 const OK_REPORT_MS = 60_000; // healthy baseline
 const RAMP_UP_MS = 30_000; // the encoder is always 'bandwidth'-limited while the estimate climbs
+/** Below this the camera is reduced to a blur and voice starts to suffer. */
+const STARVED_KBPS = 800;
 const MAX_SAMPLES = 720; // 1 hour
 
 export type DiagVerdict = 'ok' | 'uplink' | 'downlink' | 'cpu' | 'remote-sender';
@@ -57,9 +60,12 @@ function pct(part: number, whole: number): number {
   return whole > 0 ? Math.round((Math.max(0, part) / whole) * 1000) / 10 : 0;
 }
 
+function isRampingUp(): boolean {
+  return Date.now() - startedAt < RAMP_UP_MS;
+}
+
 function judge(s: Omit<DiagSample, 'verdict' | 't'>): DiagVerdict {
-  const rampingUp = Date.now() - startedAt < RAMP_UP_MS;
-  if ((s.upLossPct ?? 0) >= 3 || (s.limit === 'bandwidth' && !rampingUp)) return 'uplink';
+  if ((s.upLossPct ?? 0) >= 3 || (s.limit === 'bandwidth' && !isRampingUp())) return 'uplink';
   if ((s.downLossPct ?? 0) >= 3) return 'downlink';
   if (s.limit === 'cpu') return 'cpu';
   // Playback broke although nothing was lost between the SFU and me → it broke before the SFU.
@@ -138,6 +144,11 @@ async function takeSample(): Promise<void> {
     cur.audioConcealPct = pct(now.concealed - p.concealed, now.audioSamples - p.audioSamples);
     cur.net = (navigator as any).connection?.type ?? (navigator as any).connection?.effectiveType;
     cur.hidden = document.hidden;
+
+    // 'bandwidth' matters: with the camera off the estimate stays low simply because nothing probes it.
+    nativeBridge()?.live.reportUplink?.(
+      cur.limit === 'bandwidth' && (cur.upAvailKbps ?? Infinity) < STARVED_KBPS && !isRampingUp(),
+    );
 
     const sample: DiagSample = { t: new Date().toISOString(), verdict: judge(cur), ...cur };
     if (pendingEvents.length) sample.events = [...pendingEvents];

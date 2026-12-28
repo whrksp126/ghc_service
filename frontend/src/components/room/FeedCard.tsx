@@ -15,6 +15,7 @@ import { useActiveTile } from '../../stores/activeTileStore';
 import { registerAudioEl, playTracked } from '../../lib/audioUnlock';
 import Hls from 'hls.js';
 import { recordDiagEvent } from '../../lib/diagnostics';
+import { isHlsReady } from '../../lib/hlsReady';
 import { setBufferedLiveWebrtcSubscribed } from '../../lib/livekitRoom';
 
 interface FeedCardProps {
@@ -105,7 +106,8 @@ export const FeedCard = memo(function FeedCard({
   // the window at its normal level so the PiP floats on top of the fullscreened tile.
   const [htmlFullscreen, setHtmlFullscreen] = useState(false);
   const [cssFullscreen, setCssFullscreen] = useState(false);
-  const [hlsFailed, setHlsFailed] = useState(false);
+  const [hlsReady, setHlsReady] = useState(false);
+  const hlsFailures = useRef(0);
   const isFullscreen = htmlFullscreen || cssFullscreen;
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -114,9 +116,24 @@ export const FeedCard = memo(function FeedCard({
   const audioMuted = useUIStore((s) => audioKey ? !!s.mutedAudio[audioKey] : false);
   const audioVolume = useUIStore((s) => audioKey ? s.volumeAudio[audioKey] ?? 1 : 1);
   const speaking = level > threshold;
-  const useBufferedLive = !!hlsUrl && !hlsFailed;
+  const useBufferedLive = !!hlsUrl && hlsReady;
 
-  useEffect(() => { setHlsFailed(false); }, [hlsUrl]);
+  // Show the live over WebRTC first and move to the buffered player once its playlist has enough
+  // segments (~12s into a live); before that it 404s, which hls.js treats as fatal. After a failure,
+  // try again with a growing delay.
+  useEffect(() => { hlsFailures.current = 0; setHlsReady(false); }, [hlsUrl]);
+  useEffect(() => {
+    if (!hlsUrl || hlsReady) return;
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      if (await isHlsReady(hlsUrl, abort.signal)) setHlsReady(true);
+      else if (!abort.signal.aborted) timer = setTimeout(poll, 4_000);
+    };
+    const failures = hlsFailures.current;
+    timer = setTimeout(poll, failures ? Math.min(30_000 * 2 ** (failures - 1), 240_000) : 4_000);
+    return () => { abort.abort(); clearTimeout(timer); };
+  }, [hlsUrl, hlsReady]);
 
   // Remote video → attach through LiveKit so adaptiveStream observes this element's size
   // and visibility and requests the matching simulcast layer. Local/screen → plain sink.
@@ -136,7 +153,7 @@ export const FeedCard = memo(function FeedCard({
         // Keep the last HLS frame visible until the replacement WebRTC video is actually ready.
         // Switching state first caused the long-lived black tile reported by weaker viewers.
         const ready = await setBufferedLiveWebrtcSubscribed(true);
-        if (alive && ready) setHlsFailed(true);
+        if (alive && ready) { hlsFailures.current += 1; setHlsReady(false); }
       };
       const onPlaying = () => {
         if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
@@ -166,6 +183,8 @@ export const FeedCard = memo(function FeedCard({
           levelLoadingMaxRetry: 10,
           fragLoadingMaxRetry: 10,
           enableWorker: true,
+          // Don't download 1080p for a tile that can't show it (half the traffic on a hotspot).
+          capLevelToPlayerSize: true,
         });
         hls.loadSource(hlsUrl);
         hls.attachMedia(el);
