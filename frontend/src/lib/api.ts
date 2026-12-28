@@ -117,6 +117,13 @@ export const api = {
       method: 'POST',
     }),
 
+  /** Token for the room's live participant (desktop WebRTC live) — owner only. */
+  createLiveToken: (slug: string, name: string) =>
+    request<{ token: string; iceServers: RTCIceServer[] }>(`/api/rooms/${slug}/live-token`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+
   // OBS live broadcast (RTMP ingress) — owner only. `name` sets the room tile label.
   createIngress: (slug: string, name?: string) =>
     request<{ ingress: { ingressId: string; url: string; streamKey: string } }>(

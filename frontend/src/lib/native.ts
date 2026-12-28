@@ -6,10 +6,31 @@ export type LiveSource =
   // keeps broadcasting across desktop switches / fullscreen — the OBS browser-source model.
   | { type: 'browser'; url: string; name?: string };
 
-export interface LiveStartOptions {
+/** Room a WebRTC live is published into. */
+export interface LiveRoom { slug: string; name: string }
+
+/** Either `room` (WebRTC, when the shell has `onPublish`) or `rtmpUrl` + `streamKey` (RTMP ingress). */
+export interface LiveDestination {
+  room?: LiveRoom;
+  rtmpUrl?: string;
+  streamKey?: string;
+}
+
+/** One capture run to publish. URLs are loopback raw streams: NV12 video and interleaved f32le audio. */
+export interface LivePublishJob {
+  room: LiveRoom;
+  videoUrl: string;
+  audioUrl?: string;
+  width: number;
+  height: number;
+  /** Rows to skip at the top (the live browser's own toolbar). */
+  cropTop: number;
+  sampleRate: number;
+  channels: number;
+}
+
+export interface LiveStartOptions extends LiveDestination {
   source: LiveSource;
-  rtmpUrl: string;
-  streamKey: string;
   captureAudio: boolean;
 }
 
@@ -36,10 +57,12 @@ export interface GhcNativeLive {
   /**
    * Browser live: open the interactive WKWebView helper (it reopens to the last-used page).
    * Opening is decoupled from going live — the user logs in / navigates, then toggles LIVE from
-   * the helper window's OWN toolbar. The renderer just hands off ingress credentials.
+   * the helper window's OWN toolbar. The renderer just hands off the destination.
    */
-  openBrowser(opts: { rtmpUrl: string; streamKey: string }): Promise<{ ok: boolean; error?: string }>;
+  openBrowser(opts: LiveDestination): Promise<{ ok: boolean; error?: string }>;
   closeBrowser(): Promise<void>;
+  /** Present when the web UI has to publish the live itself, over WebRTC (see lib/livePublisher.ts). */
+  onPublish?(start: (job: LivePublishJob) => void, stop: () => void): void;
   /** Subscribe to the browser helper's current page <title> (for labelling the live tile). */
   onBrowserTitle?(cb: (title: string) => void): () => void;
   /**

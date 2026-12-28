@@ -47,6 +47,21 @@ export async function createJoinToken(opts: {
   return at.toJwt();
 }
 
+/** Identity of a room's live, whether it arrives over RTMP ingress or straight from the desktop app. */
+const liveIdentity = (roomName: string) => `obs:${roomName}`;
+
+/** Token for the owner's desktop app to publish the room's live. Publish-only. */
+export async function createLiveToken(roomName: string, displayName: string): Promise<string> {
+  const at = new AccessToken(livekitConfig.apiKey, livekitConfig.apiSecret, {
+    identity: liveIdentity(roomName),
+    name: displayName,
+    metadata: ingressParticipantMetadata(displayName),
+    ttl: TOKEN_TTL,
+  });
+  at.addGrant({ roomJoin: true, room: roomName, canPublish: true, canSubscribe: false, canPublishData: false });
+  return at.toJwt();
+}
+
 /** Tear down a room on the SFU (owner ends the room). Best-effort. */
 export async function deleteLivekitRoom(roomName: string): Promise<void> {
   try {
@@ -164,7 +179,7 @@ export async function createRoomIngress(roomName: string, displayName = 'OBS 라
   const info = await ingressClient.createIngress(IngressInput.RTMP_INPUT, {
     name: `${roomName}-obs`,
     roomName,
-    participantIdentity: `obs:${roomName}`,
+    participantIdentity: liveIdentity(roomName),
     participantName: displayName,
     participantMetadata: ingressParticipantMetadata(displayName),
     video: ingressVideoOptions(),
@@ -190,25 +205,17 @@ export async function deleteRoomIngress(ingressId: string): Promise<void> {
 }
 
 /**
- * Count concurrent live broadcasts (used to enforce MAX_CONCURRENT_LIVES). Counts RTMP
- * ingresses that are actively buffering/publishing media — idle stream keys that were
- * created but never connected don't count. On a listing error we fall back to the active
- * room count (conservative) rather than 0, so the cap isn't silently disabled.
- *
- * IngressState.Status numeric values: ENDPOINT_BUFFERING = 1, ENDPOINT_PUBLISHING = 2.
+ * Count live broadcasts in other rooms (used to enforce MAX_CONCURRENT_LIVES), whichever way they are
+ * sent. On error fall back to the active room count (conservative) so the cap isn't silently disabled.
  */
-export async function countActiveLives(): Promise<number> {
+export async function countOtherLives(roomName: string): Promise<number> {
+  let rooms: string[] = [];
   try {
-    const all = await ingressClient.listIngress({});
-    return all.filter(
-      (i) => i.inputType === IngressInput.RTMP_INPUT && (i.state?.status === 1 || i.state?.status === 2)
-    ).length;
+    rooms = (await roomService.listRooms()).map((r) => r.name).filter((name) => name !== roomName);
+    const live = await Promise.all(rooms.map(async (name) =>
+      (await roomService.listParticipants(name)).some((p) => p.identity === liveIdentity(name))));
+    return live.filter(Boolean).length;
   } catch {
-    try {
-      const rooms = await roomService.listRooms();
-      return rooms.length;
-    } catch {
-      return 0;
-    }
+    return rooms.length;
   }
 }

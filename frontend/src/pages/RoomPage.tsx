@@ -15,6 +15,7 @@ import { CameraLensControl, lensesFromLocal, lensesFromRemote } from '../compone
 import { expandWithZoom, activeLensKey } from '../lib/cameraLenses';
 import { emitWithAck, getSocket } from '../lib/socket';
 import { api } from '../lib/api';
+import { liveDestination } from '../lib/liveDestination';
 import { useAlwaysOnCamera, buildCameraListPayload } from '../services/alwaysOnCamera';
 import { attachVoice, detachVoice, useVoiceStore } from '../services/voiceActivity';
 import { useAudioSettings, micConstraints } from '../stores/audioSettings';
@@ -260,8 +261,7 @@ export function RoomPage() {
     if (!bridge || !slug) return;
     setBrowserOpening(true);
     try {
-      const { ingress } = await api.createIngress(slug, '브라우저 라이브');
-      const result = await bridge.live.openBrowser({ rtmpUrl: ingress.url, streamKey: ingress.streamKey });
+      const result = await bridge.live.openBrowser(await liveDestination(slug, '브라우저 라이브'));
       if (!result.ok) showToast(result.error || '브라우저 라이브를 열지 못했습니다', 'error');
       else showToast('브라우저 창에서 로그인·이동 후 LIVE 버튼으로 송출하세요', 'info');
     } catch (e) {

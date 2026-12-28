@@ -7,6 +7,7 @@ import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { showToast } from '../common/Toast';
 import { api } from '../../lib/api';
+import { liveDestination } from '../../lib/liveDestination';
 import { nativeBridge, type LiveSource, type LiveStatus, type LiveMuteState } from '../../lib/native';
 
 interface LiveControlModalProps {
@@ -173,20 +174,19 @@ export const LiveControlModal = memo(function LiveControlModal({
     setStarting(true);
     let createdIngressId: string | null = null;
     try {
-      const { ingress } = await api.createIngress(slug, name.trim() || DEFAULT_NAME);
-      createdIngressId = ingress.ingressId;
+      const { ingressId: newIngressId, ...destination } = await liveDestination(slug, name.trim() || DEFAULT_NAME);
+      createdIngressId = newIngressId ?? null;
 
       const result = await nativeBridge()!.live.startLive({
         source: selected,
-        rtmpUrl: ingress.url,
-        streamKey: ingress.streamKey,
+        ...destination,
         captureAudio: true,
       });
 
       if (!result.ok) {
         showToast(result.error || '라이브 시작에 실패했습니다', 'error');
         // Best-effort cleanup of the ingress we just created.
-        api.deleteIngress(slug, createdIngressId).catch(() => {});
+        if (createdIngressId) api.deleteIngress(slug, createdIngressId).catch(() => {});
         return;
       }
 

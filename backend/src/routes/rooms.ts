@@ -9,7 +9,8 @@ import { Room, RoomMember } from '../models';
 import { authMiddleware } from '../middleware/auth';
 import { requireSecret } from '../lib/requireSecret';
 import { forceCloseRoom } from '../signaling/socketHandler';
-import { createRoomIngress, listRoomIngress, deleteRoomIngress, countActiveLives } from '../services/livekitService';
+import { generateTurnCredentials } from '../config/turn';
+import { createRoomIngress, listRoomIngress, deleteRoomIngress, countOtherLives, createLiveToken } from '../services/livekitService';
 
 const JWT_SECRET = requireSecret('JWT_SECRET', 'ghc_dev_secret');
 
@@ -250,6 +251,27 @@ router.patch('/rooms/:slug', authMiddleware, async (req, res) => {
 });
 
 // --- OBS live broadcast (RTMP ingress) — owner only -----------------------------------
+const LIVE_LIMIT_MESSAGE = '동시 라이브 송출 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.';
+
+async function isLiveLimitReached(slug: string): Promise<boolean> {
+  return (await countOtherLives(slug)) >= Number(process.env.MAX_CONCURRENT_LIVES || 8);
+}
+
+// Token for the owner's desktop app to publish the room's live over WebRTC.
+router.post('/rooms/:slug/live-token', authMiddleware, async (req, res) => {
+  const room = await Room.findOne({
+    where: { slug: req.params.slug, owner_id: req.user!.userId, is_active: true },
+  });
+  if (!room) return res.status(404).json({ error: '방을 찾을 수 없거나 방장이 아닙니다' });
+  const parsed = z.object({ name: z.string().trim().min(1).max(30) }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'Validation error' });
+  if (await isLiveLimitReached(room.slug)) return res.status(503).json({ error: LIVE_LIMIT_MESSAGE });
+  res.json({
+    token: await createLiveToken(room.slug, parsed.data.name),
+    iceServers: generateTurnCredentials(req.user!.userId).iceServers,
+  });
+});
+
 // Returns the RTMP server URL + stream key for the room owner to paste into OBS. The
 // ingress publishes into the room as an "OBS 라이브" participant.
 router.post('/rooms/:slug/ingress', authMiddleware, async (req, res) => {
@@ -263,15 +285,8 @@ router.post('/rooms/:slug/ingress', authMiddleware, async (req, res) => {
 
     // 이 방의 ingress가 이미 존재하면 재사용 — 카운트 초과 여부와 무관하게 허용.
     const existing = await listRoomIngress(room.slug);
-    if (existing.length === 0) {
-      // 신규 생성 시점에만 동시 라이브 상한 검사.
-      const maxLives = Number(process.env.MAX_CONCURRENT_LIVES || 8);
-      const activeCount = await countActiveLives();
-      if (activeCount >= maxLives) {
-        return res.status(503).json({
-          error: '동시 라이브 송출 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.',
-        });
-      }
+    if (existing.length === 0 && (await isLiveLimitReached(room.slug))) {
+      return res.status(503).json({ error: LIVE_LIMIT_MESSAGE });
     }
 
     const ingress = await createRoomIngress(room.slug, name || 'OBS 라이브');
