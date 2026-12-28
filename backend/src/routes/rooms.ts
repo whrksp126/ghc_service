@@ -1,4 +1,3 @@
-import { buildLiveMasterPlaylist } from '../services/hlsPlaylist';
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import bcrypt from 'bcryptjs';
@@ -251,21 +250,6 @@ router.patch('/rooms/:slug', authMiddleware, async (req, res) => {
 });
 
 // --- OBS live broadcast (RTMP ingress) — owner only -----------------------------------
-// Public ABR master playlist. The stream key is an unguessable UUID disclosed only in the room's
-// LiveKit participant metadata. Both variant playlists remain served by MediaMTX through nginx.
-router.get('/live/:streamKey/master.m3u8', async (req, res) => {
-  const key = String(req.params.streamKey);
-  // LiveKit ingress keys are 12 characters.
-  if (!/^[A-Za-z0-9_-]{8,200}$/.test(key)) return res.status(400).send('invalid stream key');
-  // Desktop's bundled UI has a file:// (Origin: null) origin. The playlist contains no account
-  // data and its segment endpoints are already public-by-key, so allow cross-origin HLS loading.
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Cache-Control', 'no-store');
-  const playlist = await buildLiveMasterPlaylist(key);
-  if (!playlist) return res.status(404).send('live not ready');
-  res.type('application/vnd.apple.mpegurl').send(playlist);
-});
-
 // Returns the RTMP server URL + stream key for the room owner to paste into OBS. The
 // ingress publishes into the room as an "OBS 라이브" participant.
 router.post('/rooms/:slug/ingress', authMiddleware, async (req, res) => {

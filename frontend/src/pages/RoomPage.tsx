@@ -812,7 +812,6 @@ export function RoomPage() {
         id: key, userId: uid, track: consumer?.track ?? null, lkTrack: consumer?.lkTrack,
         audioTrack: !isMine && consumer ? audioByDevice.get(key) : undefined,
         audioKey: !isMine ? key : undefined,
-        hlsUrl: consumer?.hlsUrl,
         label: isMine
           ? (nickname || '나')
           : (isObs ? (browserLiveTitle || consumer?.nickname || '브라우저 라이브')

@@ -13,11 +13,6 @@ import { showToast } from '../common/Toast';
 import { BottomSheet } from '../common/BottomSheet';
 import { useActiveTile } from '../../stores/activeTileStore';
 import { registerAudioEl, playTracked } from '../../lib/audioUnlock';
-import Hls from 'hls.js';
-import { recordDiagEvent } from '../../lib/diagnostics';
-import { isHlsReady } from '../../lib/hlsReady';
-import { grabFrame } from '../../lib/grabFrame';
-import { setBufferedLiveWebrtcSubscribed } from '../../lib/livekitRoom';
 
 interface FeedCardProps {
   track: MediaStreamTrack | null;
@@ -27,8 +22,6 @@ interface FeedCardProps {
    *  playout clock and prevents speech from running seconds ahead of the camera. */
   audioTrack?: MediaStreamTrack;
   audioKey?: string;
-  /** Buffered high-quality live URL. When present it replaces only this live tile's WebRTC media. */
-  hlsUrl?: string;
   /** PiP duplicates render video only; the uninterrupted source tile remains the audio owner. */
   forceMuted?: boolean;
   label: string;
@@ -68,7 +61,6 @@ export const FeedCard = memo(function FeedCard({
   lkTrack,
   audioTrack,
   audioKey,
-  hlsUrl,
   forceMuted = false,
   label,
   isMuted,
@@ -107,8 +99,6 @@ export const FeedCard = memo(function FeedCard({
   // the window at its normal level so the PiP floats on top of the fullscreened tile.
   const [htmlFullscreen, setHtmlFullscreen] = useState(false);
   const [cssFullscreen, setCssFullscreen] = useState(false);
-  const [hlsReady, setHlsReady] = useState(false);
-  const hlsFailures = useRef(0);
   const isFullscreen = htmlFullscreen || cssFullscreen;
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -117,24 +107,6 @@ export const FeedCard = memo(function FeedCard({
   const audioMuted = useUIStore((s) => audioKey ? !!s.mutedAudio[audioKey] : false);
   const audioVolume = useUIStore((s) => audioKey ? s.volumeAudio[audioKey] ?? 1 : 1);
   const speaking = level > threshold;
-  const useBufferedLive = !!hlsUrl && hlsReady;
-
-  // Show the live over WebRTC first and move to the buffered player once its playlist has enough
-  // segments (~12s into a live); before that it 404s, which hls.js treats as fatal. After a failure,
-  // try again with a growing delay.
-  useEffect(() => { hlsFailures.current = 0; setHlsReady(false); }, [hlsUrl]);
-  useEffect(() => {
-    if (!hlsUrl || hlsReady) return;
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      if (await isHlsReady(hlsUrl, abort.signal)) setHlsReady(true);
-      else if (!abort.signal.aborted) timer = setTimeout(poll, 4_000);
-    };
-    const failures = hlsFailures.current;
-    timer = setTimeout(poll, failures ? Math.min(30_000 * 2 ** (failures - 1), 240_000) : 4_000);
-    return () => { abort.abort(); clearTimeout(timer); };
-  }, [hlsUrl, hlsReady]);
 
   // Remote video → attach through LiveKit so adaptiveStream observes this element's size
   // and visibility and requests the matching simulcast layer. Local/screen → plain sink.
@@ -143,79 +115,7 @@ export const FeedCard = memo(function FeedCard({
   // tile stays black until the track/source identity happens to change.
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || (!track && !useBufferedLive)) return;
-    if (useBufferedLive && hlsUrl) {
-      let hls: Hls | null = null;
-      let stallTimer: ReturnType<typeof setTimeout> | null = null;
-      let alive = true;
-      const fallback = async () => {
-        recordDiagEvent('hls-fallback');
-        if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
-        // Keep the last HLS frame visible until the replacement WebRTC video is actually ready.
-        // Switching state first caused the long-lived black tile reported by weaker viewers.
-        const ready = await setBufferedLiveWebrtcSubscribed(true);
-        if (alive && ready) { hlsFailures.current += 1; setHlsReady(false); }
-      };
-      const onPlaying = () => {
-        if (!el.videoWidth) return; // left over from the WebRTC stream this element just showed
-        el.removeAttribute('poster');
-        if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
-        // Release the duplicate WebRTC live only after the buffered player proves it is rendering.
-        void setBufferedLiveWebrtcSubscribed(false);
-      };
-      const onWaiting = () => {
-        recordDiagEvent('hls-waiting');
-        if (stallTimer) clearTimeout(stallTimer);
-        // A 10–12s live buffer is expected to wait briefly while refilling. Only abandon HLS after
-        // a sustained 20s stall; hls.js keeps retrying fragments during this window.
-        stallTimer = setTimeout(() => { void fallback(); }, 20_000);
-      };
-      el.addEventListener('playing', onPlaying);
-      el.addEventListener('waiting', onWaiting);
-      if (el.canPlayType('application/vnd.apple.mpegurl')) {
-        el.src = hlsUrl;
-      } else if (Hls.isSupported()) {
-        hls = new Hls({
-          lowLatencyMode: false,
-          liveSyncDuration: 12,
-          liveMaxLatencyDuration: 35,
-          maxBufferLength: 45,
-          maxMaxBufferLength: 60,
-          backBufferLength: 30,
-          manifestLoadingMaxRetry: 10,
-          levelLoadingMaxRetry: 10,
-          fragLoadingMaxRetry: 10,
-          enableWorker: true,
-          // Don't download 1080p for a tile that can't show it (half the traffic on a hotspot).
-          capLevelToPlayerSize: true,
-          // Start at the quality the link can carry. Starting low "to measure" forces an early switch,
-          // which stalls for a few seconds. (`downlink` is Mbps, Chromium only; else assume 720p.)
-          testBandwidth: false,
-          abrEwmaDefaultEstimate: ((navigator as any).connection?.downlink ?? 3) * 1_000_000,
-        });
-        hls.loadSource(hlsUrl);
-        hls.attachMedia(el);
-        hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return;
-          void fallback();
-        });
-      }
-      const play = () => playTracked(el).catch(() => {});
-      void play();
-      const unregister = registerAudioEl(() => el.play());
-      return () => {
-        unregister();
-        alive = false;
-        if (stallTimer) clearTimeout(stallTimer);
-        el.removeEventListener('playing', onPlaying);
-        el.removeEventListener('waiting', onWaiting);
-        hls?.destroy();
-        el.removeAttribute('poster');
-        el.removeAttribute('src');
-        el.load();
-      };
-    }
-    if (!track) return;
+    if (!el || !track) return;
     if (lkTrack && !isLocal) lkTrack.attach(el);
     else el.srcObject = new MediaStream([track]);
 
@@ -230,28 +130,19 @@ export const FeedCard = memo(function FeedCard({
     const unregister = audioTrack ? registerAudioEl(() => el.play()) : () => {};
     return () => {
       unregister();
-      // Moving to the buffered player: hold the last WebRTC frame until it plays, instead of black.
-      const lastFrame = hlsUrl ? grabFrame(el) : null;
-      if (lastFrame) el.poster = lastFrame;
       if (audioTrack && stream?.getTracks().includes(audioTrack)) stream.removeTrack(audioTrack);
       if (lkTrack && !isLocal) lkTrack.detach(el);
       else el.srcObject = null;
     };
-  // PiP only changes this element's CSS visibility. Do NOT depend on isPoppedOut: tearing down
-  // and recreating HLS loses the browser's granted audio playback and makes the live go silent.
-  // While buffered, the WebRTC tracks are irrelevant: starting the player releases them, and depending
-  // on them here rebuilt the player right after it started (a second full load for the viewer).
-  }, [
-    useBufferedLive ? null : track, useBufferedLive ? null : lkTrack, useBufferedLive ? null : audioTrack,
-    hlsUrl, useBufferedLive, isLocal,
-  ]);
+  // PiP only changes this element's CSS visibility, so isPoppedOut is not a dependency.
+  }, [track, lkTrack, audioTrack, isLocal]);
 
   useEffect(() => {
     if (videoRef.current) {
-      videoRef.current.muted = forceMuted || !!isLocal || (!audioTrack && !useBufferedLive) || audioMuted;
+      videoRef.current.muted = forceMuted || !!isLocal || !audioTrack || audioMuted;
       videoRef.current.volume = audioVolume;
     }
-  }, [forceMuted, isLocal, audioTrack, useBufferedLive, audioMuted, audioVolume]);
+  }, [forceMuted, isLocal, audioTrack, audioMuted, audioVolume]);
 
   useEffect(() => {
     // The PiP portal mounts its own FeedCard for this track. Let that visible instance own the
@@ -531,7 +422,7 @@ export const FeedCard = memo(function FeedCard({
           )}
         </div>
       )}
-      {(track || useBufferedLive) ? (
+      {track ? (
         // No CSS `filter` on the <video>: a drop-shadow forces the browser to run a filter pass on
         // EVERY decoded frame and drops the element out of the zero-copy video overlay path — it
         // was the single most expensive thing on screen (N tiles × 30fps of GPU work, fans + battery).
@@ -540,7 +431,7 @@ export const FeedCard = memo(function FeedCard({
           ref={videoRef}
           autoPlay
           playsInline
-          muted={forceMuted || isLocal || (!audioTrack && !useBufferedLive) || audioMuted}
+          muted={forceMuted || isLocal || !audioTrack || audioMuted}
           className={`${isPoppedOut ? 'absolute inset-0 opacity-0 pointer-events-none' : 'w-full h-full'} object-contain ${mirror ? 'scale-x-[-1]' : ''}`}
         />
       ) : !isPoppedOut ? (

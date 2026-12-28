@@ -1,6 +1,5 @@
 import type { Room } from 'livekit-client';
 import { getSocket } from './socket';
-import { nativeBridge } from './native';
 
 // Diagnostic-only media stats sampler: reads getStats() on a timer, never touches the connection.
 // Every sample says WHICH side is degrading (my uplink / my downlink / my CPU / the remote sender),
@@ -12,8 +11,6 @@ const SAMPLE_MS = 5000;
 const BAD_REPORT_MS = 15_000; // while degraded
 const OK_REPORT_MS = 60_000; // healthy baseline
 const RAMP_UP_MS = 30_000; // the encoder is always 'bandwidth'-limited while the estimate climbs
-/** Below this the camera is reduced to a blur and voice starts to suffer. */
-const STARVED_KBPS = 800;
 const MAX_SAMPLES = 720; // 1 hour
 
 export type DiagVerdict = 'ok' | 'uplink' | 'downlink' | 'cpu' | 'remote-sender';
@@ -145,11 +142,6 @@ async function takeSample(): Promise<void> {
     cur.net = (navigator as any).connection?.type ?? (navigator as any).connection?.effectiveType;
     cur.hidden = document.hidden;
 
-    // 'bandwidth' matters: with the camera off the estimate stays low simply because nothing probes it.
-    nativeBridge()?.live.reportUplink?.(
-      cur.limit === 'bandwidth' && (cur.upAvailKbps ?? Infinity) < STARVED_KBPS && !isRampingUp(),
-    );
-
     const sample: DiagSample = { t: new Date().toISOString(), verdict: judge(cur), ...cur };
     if (pendingEvents.length) sample.events = [...pendingEvents];
     samples.push(sample);
@@ -174,7 +166,7 @@ export function stopDiagnostics(): void {
   prev = null;
 }
 
-/** Note a discrete event (reconnect, HLS stall…). It rides along with the next report. */
+/** Note a discrete event (reconnect…). It rides along with the next report. */
 export function recordDiagEvent(event: string): void {
   pendingEvents.push(`${new Date().toISOString().slice(11, 19)} ${event}`);
   if (pendingEvents.length > 20) pendingEvents.shift();

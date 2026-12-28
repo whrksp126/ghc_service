@@ -106,8 +106,7 @@ function toRoomIngress(info: { ingressId: string; url: string; streamKey: string
  * were: the server, not the sender. Three simulcast layers means three encodes; one 1080p encode is
  * a fraction of that and keeps the full resolution.
  *
- * The trade: this single layer can't step down for a viewer on a weak link. Live viewers normally
- * watch the buffered HLS (1080p/720p ABR) instead; WebRTC is only their fallback.
+ * The trade: this single layer can't step down for a viewer on a weak link.
  *
  * Tune with INGRESS_VIDEO_PRESET (any IngressVideoEncodingPreset name):
  *   H264_1080P_30FPS_1_LAYER_HIGH_MOTION  4.5Mbps 1080p, single — more bitrate for busy video
@@ -129,15 +128,8 @@ function ingressVideoOptions(): IngressVideoOptions {
   });
 }
 
-function ingressParticipantMetadata(displayName: string, streamKey?: string): string {
-  const masterBase = (process.env.HLS_MASTER_BASE_URL || 'https://ghc-api.ghmate.com/api/live').replace(/\/$/, '');
-  return JSON.stringify({
-    nickname: displayName,
-    deviceLabel: 'OBS',
-    // The key is an unguessable LiveKit ingress UUID. Room subscribers use it to switch only the
-    // live tile from WebRTC to the 10-second buffered HLS path; participant cameras stay WebRTC.
-    hlsUrl: streamKey ? `${masterBase}/${encodeURIComponent(streamKey)}/master.m3u8` : undefined,
-  });
+function ingressParticipantMetadata(displayName: string): string {
+  return JSON.stringify({ nickname: displayName, deviceLabel: 'OBS' });
 }
 
 export async function createRoomIngress(roomName: string, displayName = 'OBS 라이브'): Promise<RoomIngress> {
@@ -149,11 +141,10 @@ export async function createRoomIngress(roomName: string, displayName = 'OBS 라
     const existing = await ingressClient.listIngress({ roomName });
     const rtmp = existing.find((i) => i.inputType === IngressInput.RTMP_INPUT && i.streamKey);
     if (rtmp) {
-      const participantMetadata = ingressParticipantMetadata(displayName, rtmp.streamKey);
+      const participantMetadata = ingressParticipantMetadata(displayName);
       // Always push the video options through, not just on a name change: ingresses created
       // before the explicit preset existed are still pinned to LiveKit's 720p default, and they
       // are reused forever (one per room). This upgrades them on the next "라이브 열기".
-      // Refresh every time so older reusable ingresses also receive the newly-generated HLS URL.
       try {
         await ingressClient.updateIngress(rtmp.ingressId, {
           name: rtmp.name || `${roomName}-obs`,
@@ -178,18 +169,6 @@ export async function createRoomIngress(roomName: string, displayName = 'OBS 라
     participantMetadata: ingressParticipantMetadata(displayName),
     video: ingressVideoOptions(),
   });
-  // createIngress allocates the stream key, so publish its HLS URL in metadata immediately after.
-  // This runs before the owner starts ffmpeg and therefore before the participant joins the room.
-  try {
-    await ingressClient.updateIngress(info.ingressId, {
-      name: info.name || `${roomName}-obs`,
-      participantName: displayName,
-      participantMetadata: ingressParticipantMetadata(displayName, info.streamKey),
-      video: ingressVideoOptions(),
-    });
-  } catch {
-    // A client can still fall back to the LiveKit track if metadata update is unavailable.
-  }
   return toRoomIngress(info);
 }
 
