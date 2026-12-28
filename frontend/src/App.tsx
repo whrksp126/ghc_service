@@ -7,6 +7,7 @@ import { AuthCallbackPage } from './pages/AuthCallbackPage';
 import { CamerasPage } from './pages/CamerasPage';
 import { DownloadPage } from './pages/DownloadPage';
 import { ToastContainer } from './components/common/Toast';
+import { UpdateBanner } from './components/common/UpdateBanner';
 import { CameraIndicator } from './components/common/CameraIndicator';
 import { useAuthStore } from './stores/authStore';
 import { useGlobalSocket } from './hooks/useGlobalSocket';
@@ -38,6 +39,7 @@ export default function App() {
   return (
     <Router>
       <ToastContainer />
+      <UpdateBanner />
       {token && <GlobalSocketManager />}
       {token && <CameraIndicator />}
       <Routes>
